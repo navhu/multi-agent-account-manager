@@ -1,0 +1,125 @@
+name: Build Intel macOS 12+ installer
+
+on:
+  push:
+    tags: ["intel-v*"]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish GitHub Release
+        type: boolean
+        default: true
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: intel-macos12-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-intel-macos:
+    name: macOS 12+ Intel (x86_64) Community
+    runs-on: macos-15-intel
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+
+      - name: Set macOS 12 deployment target and x86_64-only build
+        run: |
+          python3 - <<'PY'
+          import json
+          p = "src-tauri/tauri.conf.json"
+          conf = json.load(open(p))
+          conf["bundle"]["macOS"]["minimumSystemVersion"] = "12.0"
+          json.dump(conf, open(p, "w"), indent=2, ensure_ascii=False)
+          PY
+          echo "MACOSX_DEPLOYMENT_TARGET=12.0" >> "$GITHUB_ENV"
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Fetch sing-box x86_64 sidecar binary
+        run: node scripts/fetch-sing-box.mjs --targets x86_64-apple-darwin
+
+      - name: Build pure open-source x86_64 app bundle
+        env:
+          DIEHAO_EDITION: community
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          npm run tauri -- build --target x86_64-apple-darwin --bundles app --config src-tauri/tauri.desktop.conf.json --ci
+
+      - name: Verify architecture and minimum macOS version
+        run: |
+          APP=$(find src-tauri/target/x86_64-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' -type d | head -n 1)
+          BIN=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Contents/Info.plist")
+          echo "Bundle: $APP, Executable: $BIN"
+          file "$APP/Contents/MacOS/$BIN"
+          file "$APP/Contents/Resources/binaries/"sing-box* 2>/dev/null || find "$APP/Contents" -name 'sing-box*' -exec file {} \;
+          plutil -p "$APP/Contents/Info.plist" | grep -E "LSMinimumSystemVersion|CFBundleShortVersionString"
+
+      - name: Pack DMG and community update archive
+        run: |
+          set -euo pipefail
+          macos_dir="src-tauri/target/x86_64-apple-darwin/release/bundle/macos"
+          out_dir="$RUNNER_TEMP/intel-dist"
+          mkdir -p "$out_dir"
+          app_path=$(find "$macos_dir" -maxdepth 1 -name '*.app' -type d | head -n 1)
+          if [ -z "$app_path" ]; then
+            echo "macOS .app bundle not found" >&2
+            exit 1
+          fi
+          app_name=$(basename "$app_path")
+          tar -czf "$out_dir/community-macos-intel-x86_64.app.tar.gz" -C "$macos_dir" "$app_name"
+
+          dmg_stage="$RUNNER_TEMP/dmg-stage-intel"
+          rm -rf "$dmg_stage"
+          mkdir -p "$dmg_stage"
+          cp -R "$app_path" "$dmg_stage/$app_name"
+          ln -s /Applications "$dmg_stage/Applications"
+          touch "$dmg_stage/.metadata_never_index"
+
+          dmg_out="$out_dir/community-macos-intel-x86_64.dmg"
+          stage_mb=$(du -sm "$dmg_stage" | awk '{print $1}')
+          size_mb=$((stage_mb * 2 + 128))
+          hdiutil create -volname "叠号社区版-Intel" -srcfolder "$dmg_stage" -size "${size_mb}m" -fs HFS+ -ov -format UDZO "$dmg_out"
+          rm -rf "$dmg_stage"
+
+          cd "$out_dir"
+          shasum -a 256 community-macos-intel-x86_64.dmg community-macos-intel-x86_64.app.tar.gz > SHA256SUMS-intel.txt
+          cat SHA256SUMS-intel.txt
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-macos-intel-x86_64
+          path: ${{ runner.temp }}/intel-dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release for intel-v* tags
+        if: startsWith(github.ref, 'refs/tags/intel-v') || inputs.publish_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/intel-v') && github.ref_name || format('intel-v{0}-{1}', github.run_number, github.sha) }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            ${{ runner.temp }}/intel-dist/community-macos-intel-x86_64.dmg
+            ${{ runner.temp }}/intel-dist/community-macos-intel-x86_64.app.tar.gz
+            ${{ runner.temp }}/intel-dist/SHA256SUMS-intel.txt
