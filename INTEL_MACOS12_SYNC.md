@@ -12,7 +12,7 @@
 在本机终端执行（不需要安装 Rust）：
 
 ```bash
-cd ~/Developer/multi-agent-account-manager
+cd ~/software/multi-agent-account-manager
 ./scripts/sync-upstream.sh
 ```
 
