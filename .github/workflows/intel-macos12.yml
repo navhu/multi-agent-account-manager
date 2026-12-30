@@ -2,7 +2,7 @@ name: Build Intel macOS 12+ installer
 
 on:
   push:
-    tags: ["intel-v*"]
+    tags: ["intel-v*", "v*-community"]
   workflow_dispatch:
     inputs:
       publish_release:
@@ -111,8 +111,8 @@ jobs:
           path: ${{ runner.temp }}/intel-dist/*
           if-no-files-found: error
 
-      - name: Publish GitHub Release for intel-v* tags
-        if: startsWith(github.ref, 'refs/tags/intel-v') || inputs.publish_release
+      - name: Publish GitHub Release for tags
+        if: github.ref_type == 'tag' || inputs.publish_release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/intel-v') && github.ref_name || format('intel-v{0}-{1}', github.run_number, github.sha) }}
