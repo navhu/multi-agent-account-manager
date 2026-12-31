@@ -78,6 +78,11 @@ elif [[ "$RELEASE_ONLY" -eq 0 ]]; then
 
   git checkout main 2>/dev/null || git checkout -B main
   git fetch "$ORIGIN_REMOTE" main
+  # 合并 origin/main 上可能由仓库机器人自动产生的提交（如 README 赞助商同步）
+  if ! git merge-base --is-ancestor origin/main HEAD; then
+    log "合并 origin/main 上的远程新提交..."
+    git merge --no-edit origin/main
+  fi
 
   # 配置 upstream 远程仓库
   if ! git remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1; then
@@ -98,7 +103,7 @@ elif [[ "$RELEASE_ONLY" -eq 0 ]]; then
   else
     BACKUP_TAG="backup/pre-sync-$(date +%Y%m%d-%H%M%S)"
     git tag "$BACKUP_TAG" HEAD
-    ok "已创建本地备份标签 $BACKUP_TAG（如需回滚：git reset --hard $BACKUP_TAG）"
+    ok "已创建本地备份标签 ${BACKUP_TAG}（如需回滚：git reset --hard ${BACKUP_TAG}）"
 
     UPSTREAM_VERSION="$(git show "${UPSTREAM_REMOTE}/main:src-tauri/tauri.conf.json" | python3 -c 'import sys,json; print(json.load(sys.stdin)["version"])')"
     log "开始合并上游 main（上游版本 v${UPSTREAM_VERSION}）..."
